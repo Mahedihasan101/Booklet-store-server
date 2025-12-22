@@ -28,7 +28,8 @@ async function run() {
     const db = client.db('booksDB');
     const booksCollection = db.collection('books');
     const ordersCollection = db.collection('orders');
-    
+    const usersCollection = db.collection('users')
+
 
     /* ---------------- BOOKS ---------------- */
 
@@ -48,6 +49,38 @@ async function run() {
       });
       res.send(result);
     });
+    // Update a book
+    app.patch('/books/:id', async (req, res) => {
+      try {
+        const { id } = req.params;
+        const { name, author, price, published, image } = req.body;
+
+        if (!id) return res.status(400).send({ error: 'Book ID is required' });
+
+        const updateDoc = {
+          ...(name && { name }),
+          ...(author && { author }),
+          ...(price !== undefined && { price }),
+          ...(published !== undefined && { published }),
+          ...(image && { image }),
+        };
+
+        const result = await booksCollection.updateOne(
+          { _id: new ObjectId(id) },
+          { $set: updateDoc }
+        );
+
+        if (result.modifiedCount > 0) {
+          res.send({ success: true, message: 'Book updated successfully' });
+        } else {
+          res.send({ success: false, message: 'No changes made or book not found' });
+        }
+      } catch (err) {
+        console.error('Failed to update book', err);
+        res.status(500).send({ error: err.message });
+      }
+    });
+
 
     /* ---------------- ORDERS ---------------- */
 
@@ -94,7 +127,7 @@ async function run() {
     /* ---------------- STRIPE ---------------- */
 
     // Create checkout session
-       // Create checkout session
+    // Create checkout session
     app.post('/create-checkout-session', async (req, res) => {
       try {
         const paymentInfo = req.body;
@@ -116,7 +149,7 @@ async function run() {
           customer_email: paymentInfo.customer.email,
           mode: 'payment',
 
-        
+
           metadata: {
             orderId: paymentInfo.orderId,
           },
@@ -133,30 +166,30 @@ async function run() {
     });
 
 
-   app.patch('/payment-success', async (req, res) => {
-  try {
-    const sessionId = req.query.session_id;
-    if (!sessionId) return res.status(400).send({ error: 'Missing session_id' });
+    app.patch('/payment-success', async (req, res) => {
+      try {
+        const sessionId = req.query.session_id;
+        if (!sessionId) return res.status(400).send({ error: 'Missing session_id' });
 
-    const session = await stripe.checkout.sessions.retrieve(sessionId);
-    console.log('Payment status:', session.payment_status);
+        const session = await stripe.checkout.sessions.retrieve(sessionId);
+        console.log('Payment status:', session.payment_status);
 
-    if (session.payment_status === 'paid') {
-      const orderId = session.metadata.orderId;
-      await ordersCollection.updateOne(
-        { _id: new ObjectId(orderId) },
-        { $set: { paymentStatus: 'paid', status: 'completed' } }
-      );
-      return res.send({ success: true });
-    }
+        if (session.payment_status === 'paid') {
+          const orderId = session.metadata.orderId;
+          await ordersCollection.updateOne(
+            { _id: new ObjectId(orderId) },
+            { $set: { paymentStatus: 'paid', status: 'completed' } }
+          );
+          return res.send({ success: true });
+        }
 
-    res.send({ success: false }); // Payment not complete
-  } catch (err) {
-    console.error(err);
-    res.status(500).send({ error: err.message });
-  }
-});
-   // Cancel order
+        res.send({ success: false }); // Payment not complete
+      } catch (err) {
+        console.error(err);
+        res.status(500).send({ error: err.message });
+      }
+    });
+    // Cancel order
     app.patch('/orders/cancel/:id', async (req, res) => {
       const result = await ordersCollection.updateOne(
         { _id: new ObjectId(req.params.id) },
@@ -178,23 +211,56 @@ async function run() {
 
 
     // Get user payments / invoices
-   // Get user invoices
-app.get('/invoices', async (req, res) => {
-  const email = req.query.email;
-  if (!email) return res.status(400).send({ error: 'Missing email' });
+    // Get user invoices
+    app.get('/invoices', async (req, res) => {
+      const email = req.query.email;
+      if (!email) return res.status(400).send({ error: 'Missing email' });
 
-  try {
-    const result = await ordersCollection
-      .find({ 'customer.email': email, paymentStatus: 'paid' })
-      .sort({ createdAt: -1 })
-      .toArray();
+      try {
+        const result = await ordersCollection
+          .find({ 'customer.email': email, paymentStatus: 'paid' })
+          .sort({ createdAt: -1 })
+          .toArray();
 
-    res.send(result);
-  } catch (err) {
-    console.error(err);
-    res.status(500).send({ error: 'Failed to fetch invoices' });
-  }
-});
+        res.send(result);
+      } catch (err) {
+        console.error(err);
+        res.status(500).send({ error: 'Failed to fetch invoices' });
+      }
+    });
+
+
+    // save or update a user in db
+    app.post('/user', async (req, res) => {
+      const userData = req.body
+      userData.created_at = new Date().toISOString()
+      userData.last_loggedIn = new Date().toISOString()
+      userData.role = 'customer'
+
+      const query = {
+        email: userData.email,
+      }
+
+      const alreadyExists = await usersCollection.findOne({ email: userData.email })
+      console.log('User Already Exists--->', !!alreadyExists)
+      if (alreadyExists) {
+        console.log('Updating user info.....')
+        const result = await usersCollection.updateOne(query,{$set:{
+          last_loggedIn:new Date().toISOString(),
+        }})
+        return res.send(result)
+      }
+      console.log('Saving new user info.....')
+      const result = await usersCollection.insertOne(userData)
+      res.send(result)
+    })
+
+    // get a user's role
+    app.get('/user/role/:email',async(req,res)=>{
+      const email = req.params.email
+      const result = await usersCollection.findOne({email})
+      res.send({role:result?.role})
+    })
 
 
 
