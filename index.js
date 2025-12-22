@@ -263,6 +263,52 @@ async function run() {
     })
 
 
+    // users collection
+
+
+app.get('/users', async (req, res) => {
+  const result = await usersCollection.find().toArray();
+  res.send(result);
+});
+
+
+app.patch('/users/role/:id', async (req, res) => {
+  const { role } = req.body; // admin | librarian
+  const id = req.params.id;
+
+  const result = await usersCollection.updateOne(
+    { _id: new ObjectId(id) },
+    { $set: { role } }
+  );
+
+  res.send(result);
+});
+
+
+// Admin: delete a book and its orders
+app.delete('/admin/books/:id', async (req, res) => {
+  try {
+    const bookId = req.params.id;
+
+    // delete book
+    const bookResult = await booksCollection.deleteOne({
+      _id: new ObjectId(bookId),
+    });
+
+    // delete all orders related to this book
+    const orderResult = await ordersCollection.deleteMany({
+      'book._id': new ObjectId(bookId),
+    });
+
+    res.send({
+      bookDeleted: bookResult.deletedCount,
+      ordersDeleted: orderResult.deletedCount,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).send({ error: 'Failed to delete book' });
+  }
+});
 
 
 
