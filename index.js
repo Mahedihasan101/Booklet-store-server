@@ -13,7 +13,7 @@ app.use(cors());
 app.use(express.json());
 
 // Stripe webhook needs raw body
-app.use('/webhook', bodyParser.raw({ type: 'application/json' }));
+// app.use('/webhook', bodyParser.raw({ type: 'application/json' }));
 
 const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASSWORD}@cluster0.s207qed.mongodb.net/?appName=Cluster0`;
 const client = new MongoClient(uri, {
@@ -28,6 +28,7 @@ async function run() {
     const db = client.db('booksDB');
     const booksCollection = db.collection('books');
     const ordersCollection = db.collection('orders');
+    
 
     /* ---------------- BOOKS ---------------- */
 
@@ -73,6 +74,14 @@ async function run() {
       res.send(result);
     });
 
+
+    app.get('/orders/:id', async (req, res) => {
+      const id = req.params.id;
+      const query = { _id: new ObjectId(id) }
+      const result = await ordersCollection.findOne(query);
+      res.send(result)
+    })
+
     // Cancel order
     app.patch('/orders/cancel/:id', async (req, res) => {
       const result = await ordersCollection.updateOne(
@@ -85,6 +94,7 @@ async function run() {
     /* ---------------- STRIPE ---------------- */
 
     // Create checkout session
+       // Create checkout session
     app.post('/create-checkout-session', async (req, res) => {
       try {
         const paymentInfo = req.body;
@@ -106,12 +116,12 @@ async function run() {
           customer_email: paymentInfo.customer.email,
           mode: 'payment',
 
-          // 🔥 VERY IMPORTANT
+        
           metadata: {
             orderId: paymentInfo.orderId,
           },
 
-          success_url: `${process.env.CLIENT_DOMAIN}/payment-success`,
+          success_url: `${process.env.CLIENT_DOMAIN}/payment-success?session_id={CHECKOUT_SESSION_ID}`,
           cancel_url: `${process.env.CLIENT_DOMAIN}/books`,
         });
 
@@ -122,43 +132,78 @@ async function run() {
       }
     });
 
-    /* ---------------- STRIPE WEBHOOK ---------------- */
 
-    app.post('/webhook', async (req, res) => {
-      const sig = req.headers['stripe-signature'];
-      let event;
+   app.patch('/payment-success', async (req, res) => {
+  try {
+    const sessionId = req.query.session_id;
+    if (!sessionId) return res.status(400).send({ error: 'Missing session_id' });
 
-      try {
-        event = stripe.webhooks.constructEvent(
-          req.body,
-          sig,
-          process.env.STRIPE_WEBHOOK_SECRET
-        );
-      } catch (err) {
-        console.log('Webhook error:', err.message);
-        return res.status(400).send(`Webhook Error: ${err.message}`);
-      }
+    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    console.log('Payment status:', session.payment_status);
 
-      if (event.type === 'checkout.session.completed') {
-        const session = event.data.object;
-        const orderId = session.metadata.orderId;
+    if (session.payment_status === 'paid') {
+      const orderId = session.metadata.orderId;
+      await ordersCollection.updateOne(
+        { _id: new ObjectId(orderId) },
+        { $set: { paymentStatus: 'paid', status: 'completed' } }
+      );
+      return res.send({ success: true });
+    }
 
-        if (orderId) {
-          await ordersCollection.updateOne(
-            { _id: new ObjectId(orderId) },
-            {
-              $set: {
-                status: 'paid',
-                paymentStatus: 'paid',
-                transactionId: session.payment_intent,
-              },
-            }
-          );
-        }
-      }
-
-      res.json({ received: true });
+    res.send({ success: false }); // Payment not complete
+  } catch (err) {
+    console.error(err);
+    res.status(500).send({ error: err.message });
+  }
+});
+   // Cancel order
+    app.patch('/orders/cancel/:id', async (req, res) => {
+      const result = await ordersCollection.updateOne(
+        { _id: new ObjectId(req.params.id) },
+        { $set: { status: 'cancelled', paymentStatus: 'unpaid' } }
+      );
+      res.send(result);
     });
+
+    app.patch('/books/publish/:id', async (req, res) => {
+      const { published } = req.body;
+
+      const result = await booksCollection.updateOne(
+        { _id: new ObjectId(req.params.id) },
+        { $set: { published } }
+      );
+
+      res.send(result);
+    });
+
+
+    // Get user payments / invoices
+   // Get user invoices
+app.get('/invoices', async (req, res) => {
+  const email = req.query.email;
+  if (!email) return res.status(400).send({ error: 'Missing email' });
+
+  try {
+    const result = await ordersCollection
+      .find({ 'customer.email': email, paymentStatus: 'paid' })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.send(result);
+  } catch (err) {
+    console.error(err);
+    res.status(500).send({ error: 'Failed to fetch invoices' });
+  }
+});
+
+
+
+
+
+
+
+
+
 
   } catch (error) {
     console.log(error);
